@@ -27,6 +27,7 @@ class MainActivity : Activity() {
     private val expanded = mutableSetOf<String>()
 
     private lateinit var editor: CodeEditor
+    private lateinit var search: SearchBar
     private lateinit var header: TextView
     private lateinit var output: TextView
     private lateinit var tree: LinearLayout
@@ -300,7 +301,14 @@ class MainActivity : Activity() {
         v.forEach { addView(it) }
     }
 
-    private fun scroll(v: View) = ScrollView(this).apply { addView(v); layoutParams = LinearLayout.LayoutParams(-1, 0, 1f) }
+    private fun scroll(v: View, wide: Boolean = false): View {
+        val vertical = ScrollView(this).apply { addView(v); isScrollbarFadingEnabled = false }
+        val outer = if (!wide) vertical else HorizontalScrollView(this).apply {
+            addView(vertical); isFillViewport = true; isScrollbarFadingEnabled = false
+        }
+        outer.layoutParams = LinearLayout.LayoutParams(-1, 0, 1f)
+        return outer
+    }
 
     private fun field(h: String) = EditText(this).apply { hint = h; textSize = 14f; setSingleLine() }
 
@@ -382,7 +390,12 @@ class MainActivity : Activity() {
     }
 
     @Deprecated("Deprecated in Java")
-    override fun onBackPressed() { if (panels.keys.any { isOpen(it) }) hide() else super.onBackPressed() }
+    override fun onBackPressed() { when {
+            panels.keys.any { isOpen(it) } -> hide()
+            search.visibility == View.VISIBLE -> search.close()
+            else -> super.onBackPressed()
+        }
+     }
 
     private fun refreshOutline() {
         outline.removeAllViews()
@@ -412,6 +425,7 @@ class MainActivity : Activity() {
 
         editor = CodeEditor(this)
         header = label("", "#7DCFFF").apply { textSize = 15f; setSingleLine(); layoutParams = LinearLayout.LayoutParams(0, -2, 1f) }
+        search = SearchBar(this, editor)
         val bar = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(4), dp(4), dp(4), dp(4))
@@ -419,6 +433,7 @@ class MainActivity : Activity() {
             addView(header)
             addView(chip("🔨", "#7A5C1E") { runTask(true) })
             addView(chip("▶", "#2E6B45") { runTask(false) })
+            addView(chip("🔍") { search.toggle() })
             addView(chip("⚙") { show("top") })
         }
         val bottomGrip = chip("▲  ফলাফল ও শেল", "#2F3B66") {}
@@ -428,7 +443,7 @@ class MainActivity : Activity() {
                 if (editor.isEnabled && a >= 0) editor.text.replace(minOf(a, z), maxOf(a, z), if (k == "⇥") "    " else k)
             }
         }
-        val main = column(bar)
+        val main = column(bar, search)
         main.addView(editor, LinearLayout.LayoutParams(-1, 0, 1f))
         main.addView(row(*keys.toTypedArray()))
         main.addView(bottomGrip, LinearLayout.LayoutParams(-1, -2))
@@ -437,22 +452,11 @@ class MainActivity : Activity() {
         val leftTitle = label("এক্সপ্লোরার")
         val left = column(leftTitle,
             row(chip("+📄") { create(false) }, chip("+📁") { create(true) }, chip("📍") { browse(workDir()) }, chip("⟳") { refreshTree() }),
-            scroll(tree))
+            scroll(tree, true))
 
-        val find = field("খুঁজুন")
-        val repl = field("বদলে লিখুন")
         val settings = column(label("সেটিংস"),
             row(chip("Build/Run প্যারামিটার") { params() }, chip("📍 ফোল্ডার") { browse(workDir()) }),
-            find, repl,
-            row(chip("খুঁজুন") {
-                val q = find.text.toString()
-                val s = editor.text.toString()
-                val i = s.indexOf(q, maxOf(editor.selectionEnd, 0)).let { if (it < 0) s.indexOf(q) else it }
-                if (q.isNotEmpty() && i >= 0) { hide(); editor.requestFocus(); editor.setSelection(i, i + q.length) }
-            }, chip("সব বদলান") {
-                val q = find.text.toString()
-                if (q.isNotEmpty()) editor.setText(editor.text.toString().replace(q, repl.text.toString()))
-            }, chip("↶") { editor.onTextContextMenuItem(android.R.id.undo) },
+            row(chip("↶") { editor.onTextContextMenuItem(android.R.id.undo) },
                 chip("↷") { editor.onTextContextMenuItem(android.R.id.redo) },
                 chip("A−") { editor.textSize = editor.textSize / resources.displayMetrics.scaledDensity - 1 },
                 chip("A+") { editor.textSize = editor.textSize / resources.displayMetrics.scaledDensity + 1 },
@@ -478,7 +482,7 @@ class MainActivity : Activity() {
         val bottom = column(bottomTitle,
             row(chip("🔨 বিল্ড", "#7A5C1E") { runTask(true) }, chip("▶ রান", "#2E6B45") { runTask(false) },
                 chip("⌨ টার্মিনালে রান") { runTask(false, true) }, chip("⚙ প্যারামিটার") { params() }, chip("মুছুন") { output.text = "" }),
-            stdin, scroll(output),
+            stdin, scroll(output, true),
             LinearLayout(this).apply {
                 addView(cmd, LinearLayout.LayoutParams(0, -2, 1f))
                 addView(chip("চালান") { val c = cmd.text.toString(); if (c.isNotBlank()) { shell(c); cmd.setText("") } })
@@ -490,7 +494,7 @@ class MainActivity : Activity() {
             row(chip("Git ইন্সটল") { shell("pkg install -y git") }, chip("init") { shell("git init") }, chip("status") { shell("git status") }),
             row(chip("commit") { shell("git add -A && git -c user.name=DroidIDE -c user.email=ide@localhost commit -m update") },
                 chip("log") { shell("git log --oneline -15") }),
-            label("ফাংশন ও ক্লাস", "#7A88B8"), scroll(outline))
+            label("ফাংশন ও ক্লাস", "#7A88B8"), scroll(outline, true))
 
         val root = FrameLayout(this).apply { fitsSystemWindows = true; setBackgroundColor(Color.parseColor("#16161E")) }
         root.addView(main)

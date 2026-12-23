@@ -62,6 +62,86 @@ class CodeEditor(c: Context) : EditText(c) {
         }
     }
 
+    private var panning = false
+    private var lastX = 0f
+    private var lastY = 0f
+    private var bar = 0 // 1 = vertical thumb held, 2 = horizontal thumb held
+    private fun px(v: Int) = v * resources.displayMetrics.density
+
+    private fun maxX(): Int {
+        val l = layout ?: return 0
+        var w = 0f
+        for (i in 0 until l.lineCount) w = maxOf(w, l.getLineWidth(i))
+        return maxOf(0, w.toInt() + totalPaddingLeft + totalPaddingRight - width)
+    }
+    private fun maxY() = maxOf(0, (layout?.height ?: 0) + totalPaddingTop + totalPaddingBottom - height)
+
+    private fun moveTo(x: Float, y: Float) = scrollTo(x.toInt().coerceIn(0, maxX()), y.toInt().coerceIn(0, maxY()))
+
+    override fun onTouchEvent(e: android.view.MotionEvent): Boolean {
+        val action = e.actionMasked
+        val end = action == android.view.MotionEvent.ACTION_UP || action == android.view.MotionEvent.ACTION_CANCEL
+        if (action == android.view.MotionEvent.ACTION_DOWN) {
+            panning = false
+            bar = when {
+                e.x > width - px(24) && maxY() > 0 -> 1
+                e.y > height - px(24) && maxX() > 0 -> 2
+                else -> 0
+            }
+            if (bar != 0) parent.requestDisallowInterceptTouchEvent(true)
+        }
+        if (bar != 0) {
+            if (bar == 1) moveTo(scrollX.toFloat(), e.y / height * maxY())
+            else moveTo((e.x - gutter) / (width - gutter) * maxX(), scrollY.toFloat())
+            if (end) bar = 0
+            return true
+        }
+        if (e.pointerCount >= 2 || panning) {
+            // Average of all fingers, skipping one that is just lifting.
+            val lifted = if (action == android.view.MotionEvent.ACTION_POINTER_UP) e.actionIndex else -1
+            var x = 0f
+            var y = 0f
+            var n = 0
+            for (i in 0 until e.pointerCount) if (i != lifted) { x += e.getX(i); y += e.getY(i); n++ }
+            x /= n
+            y /= n
+            if (!panning) {
+                panning = true
+                val cancel = android.view.MotionEvent.obtain(e)
+                cancel.action = android.view.MotionEvent.ACTION_CANCEL
+                super.onTouchEvent(cancel)
+                cancel.recycle()
+                parent.requestDisallowInterceptTouchEvent(true)
+            } else if (action == android.view.MotionEvent.ACTION_MOVE) {
+                moveTo(scrollX + lastX - x, scrollY + lastY - y)
+            }
+            lastX = x
+            lastY = y
+            if (end) panning = false
+            return true
+        }
+        return super.onTouchEvent(e)
+    }
+
+    private fun drawBars(canvas: Canvas) {
+        gutterPaint.color = Color.parseColor("#997AA2F7")
+        val mx = maxX()
+        val my = maxY()
+        if (my > 0) {
+            val h = maxOf(px(40), height.toFloat() * height / (height + my))
+            val y = scrollY + (height - h) * scrollY.coerceIn(0, my) / my
+            val x = (scrollX + width).toFloat()
+            canvas.drawRoundRect(x - px(8), y, x - px(2), y + h, px(3), px(3), gutterPaint)
+        }
+        if (mx > 0) {
+            val track = (width - gutter).toFloat()
+            val w = maxOf(px(40), track * track / (track + mx))
+            val x = scrollX + gutter + (track - w) * scrollX.coerceIn(0, mx) / mx
+            val y = (scrollY + height).toFloat()
+            canvas.drawRoundRect(x, y - px(8), x + w, y - px(2), px(3), px(3), gutterPaint)
+        }
+    }
+
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         gutterPaint.color = Color.parseColor("#151824")
@@ -72,5 +152,6 @@ class CodeEditor(c: Context) : EditText(c) {
         gutterPaint.textAlign = Paint.Align.RIGHT
         for (i in 0 until lineCount)
             canvas.drawText("${i + 1}", (scrollX + gutter - 10).toFloat(), getLineBounds(i, null).toFloat(), gutterPaint)
+        drawBars(canvas)
     }
 }
