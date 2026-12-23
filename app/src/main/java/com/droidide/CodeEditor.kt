@@ -63,6 +63,10 @@ class CodeEditor(c: Context) : EditText(c) {
     }
 
     private var panning = false
+    private var downX = 0f
+    private var downY = 0f
+    private val fling = android.widget.OverScroller(c)
+    private var speed: android.view.VelocityTracker? = null
     private var lastX = 0f
     private var lastY = 0f
     private var bar = 0 // 1 = vertical thumb held, 2 = horizontal thumb held
@@ -83,6 +87,11 @@ class CodeEditor(c: Context) : EditText(c) {
         val end = action == android.view.MotionEvent.ACTION_UP || action == android.view.MotionEvent.ACTION_CANCEL
         if (action == android.view.MotionEvent.ACTION_DOWN) {
             panning = false
+            fling.forceFinished(true)
+            downX = e.x
+            downY = e.y
+            speed?.recycle()
+            speed = android.view.VelocityTracker.obtain()
             bar = when {
                 e.x > width - px(24) && maxY() > 0 -> 1
                 e.y > height - px(24) && maxX() > 0 -> 2
@@ -96,7 +105,13 @@ class CodeEditor(c: Context) : EditText(c) {
             if (end) bar = 0
             return true
         }
-        if (e.pointerCount >= 2 || panning) {
+        speed?.addMovement(e)
+        // Handle one-finger scrolling here: the built-in one limits X by the visible lines only.
+        val slop = android.view.ViewConfiguration.get(context).scaledTouchSlop
+        val dragged = action == android.view.MotionEvent.ACTION_MOVE &&
+            (Math.abs(e.x - downX) > slop || Math.abs(e.y - downY) > slop) &&
+            e.eventTime - e.downTime < android.view.ViewConfiguration.getLongPressTimeout()
+        if (e.pointerCount >= 2 || panning || dragged) {
             // Average of all fingers, skipping one that is just lifting.
             val lifted = if (action == android.view.MotionEvent.ACTION_POINTER_UP) e.actionIndex else -1
             var x = 0f
@@ -117,10 +132,27 @@ class CodeEditor(c: Context) : EditText(c) {
             }
             lastX = x
             lastY = y
-            if (end) panning = false
+            if (end) {
+                panning = false
+                if (action == android.view.MotionEvent.ACTION_UP) speed?.let {
+                    it.computeCurrentVelocity(1000)
+                    fling.fling(scrollX, scrollY, -it.xVelocity.toInt(), -it.yVelocity.toInt(), 0, maxX(), 0, maxY())
+                    postInvalidateOnAnimation()
+                }
+            }
             return true
         }
         return super.onTouchEvent(e)
+    }
+
+    override fun computeScroll() {
+        super.computeScroll()
+        // fling is still null while the parent class is being constructed
+        @Suppress("UNNECESSARY_SAFE_CALL")
+        if (fling?.computeScrollOffset() == true) {
+            scrollTo(fling.currX, fling.currY)
+            postInvalidateOnAnimation()
+        }
     }
 
     private fun drawBars(canvas: Canvas) {

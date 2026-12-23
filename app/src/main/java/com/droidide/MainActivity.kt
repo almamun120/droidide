@@ -437,10 +437,27 @@ class MainActivity : Activity() {
             addView(chip("⚙") { show("top") })
         }
         val bottomGrip = chip("▲  ফলাফল ও শেল", "#2F3B66") {}
-        val keys = listOf("⇥", "{", "}", "(", ")", "[", "]", ";", ":", "\"", "'", "=", "<", ">", "/").map { k ->
+        // Order: arrows, then $ @ ; * #, then brackets, then the rest.
+        val symbols = listOf("←", "↑", "↓", "→", "\$", "@", ";", "*", "#",
+            "{", "}", "(", ")", "[", "]", "<", ">",
+            "⇥", "=", "\"", "'", ":", ".", ",", "+", "-", "_", "/", "\\", "&", "|", "!", "?", "%")
+        val keys = symbols.map { k ->
             chip(k) {
-                val a = editor.selectionStart; val z = editor.selectionEnd
-                if (editor.isEnabled && a >= 0) editor.text.replace(minOf(a, z), maxOf(a, z), if (k == "⇥") "    " else k)
+                val layout = editor.layout
+                if (!editor.isEnabled || layout == null || editor.selectionStart < 0) return@chip
+                editor.requestFocus()
+                when (k) {
+                    "←" -> android.text.Selection.moveLeft(editor.text, layout)
+                    "→" -> android.text.Selection.moveRight(editor.text, layout)
+                    "↑" -> android.text.Selection.moveUp(editor.text, layout)
+                    "↓" -> android.text.Selection.moveDown(editor.text, layout)
+                    else -> {
+                        val a = editor.selectionStart
+                        val z = editor.selectionEnd
+                        editor.text.replace(minOf(a, z), maxOf(a, z), if (k == "⇥") "    " else k)
+                    }
+                }
+                editor.bringPointIntoView(editor.selectionEnd)
             }
         }
         val main = column(bar, search)
