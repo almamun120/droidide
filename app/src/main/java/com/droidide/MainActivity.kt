@@ -52,6 +52,7 @@ class MainActivity : Activity() {
     private val dir by lazy { File(filesDir, "projects").apply { mkdirs() } }
     private var name = "main.py"
     private var cwd = ""
+    private val followers = mutableMapOf<View, View>()
     private val defaultDir = "~/droidide/workspace"
     private fun workDir() = prefs.getString("workdir", defaultDir)!!
     private lateinit var outline: LinearLayout
@@ -60,6 +61,10 @@ class MainActivity : Activity() {
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
             val r = i.getBundleExtra("result") ?: return
+            if (i.getBooleanExtra("browse", false)) {
+                showFolder((r.getString("stdout") ?: "").lines())
+                return
+            }
             var text = listOf("stdout", "stderr", "errmsg").mapNotNull { r.getString(it) }
                 .filter { it.isNotEmpty() }.joinToString("\n")
             Regex("__CWD__(.*)").find(text)?.let { cwd = it.groupValues[1]; text = text.replace(it.value, "") }
@@ -136,13 +141,13 @@ class MainActivity : Activity() {
         tree = column()
         val leftTitle = label("⇔ প্রোজেক্ট")
         leftPanel = column(leftTitle,
-            row(chip("+ ফাইল") { create(false) }, chip("+ ফোল্ডার") { create(true) }, chip("📍") { chooseDir() }),
+            row(chip("+ ফাইল") { create(false) }, chip("+ ফোল্ডার") { create(true) }, chip("📍") { browse(workDir()) }),
             ScrollView(this).apply { addView(tree) })
 
         // Top: settings, editor tools and language packs
         val find = field("খুঁজুন")
         val repl = field("বদলে লিখুন")
-        val settings = column(label("সেটিংস"), chip("📍 ওয়ার্কিং ডিরেক্টরি") { chooseDir() }, find, repl,
+        val settings = column(label("সেটিংস"), chip("📍 ওয়ার্কিং ডিরেক্টরি") { browse(workDir()) }, find, repl,
             row(chip("খুঁজুন") { findNext(find.text.toString()) },
                 chip("সব বদলান") {
                     val q = find.text.toString()
@@ -234,6 +239,9 @@ class MainActivity : Activity() {
         listOf(handles[1], rightTitle).forEach { drag(it, rightPanel) }
         listOf(header, settingsGrip, topGrip).forEach { drag(it, topPanel) }
         listOf(bottomGrip, bottomTitle).forEach { drag(it, bottomPanel) }
+        followers[leftPanel] = handles[0]
+        followers[rightPanel] = handles[1]
+        handles.forEach { it.elevation = dp(16).toFloat(); it.bringToFront() }
         setContentView(root)
 
         open(prefs.getString("last", "main.py")!!)
@@ -252,6 +260,15 @@ class MainActivity : Activity() {
     private fun place(p: View, f: Float) {
         val offset = -sign(p) * (1 - f) * size(p)
         if (horizontal(p)) p.translationX = offset else p.translationY = offset
+        follow()
+    }
+
+    private fun follow() {
+        val covered = topPanel.visibility == View.VISIBLE || bottomPanel.visibility == View.VISIBLE
+        followers.forEach { (p, h) ->
+            h.visibility = if (covered) View.GONE else View.VISIBLE
+            h.translationX = if (p.visibility == View.VISIBLE) sign(p) * (size(p) - Math.abs(p.translationX)) else 0f
+        }
     }
 
     private fun prepare(p: View, f: Float) {
@@ -261,13 +278,15 @@ class MainActivity : Activity() {
         if (p === rightPanel) refreshOutline()
         place(p, f)
         p.visibility = View.VISIBLE
+        follow()
     }
 
     private fun settle(p: View, open: Boolean) {
         val end = if (open) 0f else -sign(p) * size(p)
         val a = p.animate().setDuration(180)
         if (horizontal(p)) a.translationX(end) else a.translationY(end)
-        a.withEndAction { if (!open) p.visibility = View.GONE }
+        a.setUpdateListener { follow() }
+        a.withEndAction { if (!open) p.visibility = View.GONE; follow() }
     }
 
     private fun show(p: View) {
@@ -320,7 +339,10 @@ class MainActivity : Activity() {
         if (outline.childCount == 0) outline.addView(label("কিছু পাওয়া যায়নি", "#5F7E97"))
     }
 
-    private fun hide() = listOf(leftPanel, rightPanel, topPanel, bottomPanel).forEach { it.visibility = View.GONE }
+    private fun hide() {
+        listOf(leftPanel, rightPanel, topPanel, bottomPanel).forEach { it.animate().cancel(); it.visibility = View.GONE }
+        follow()
+    }
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
@@ -371,19 +393,43 @@ class MainActivity : Activity() {
             }.show()
     }
 
-    private fun chooseDir() {
-        val input = field(defaultDir).apply { setTextColor(Color.BLACK); setText(workDir()) }
-        AlertDialog.Builder(this).setTitle("ওয়ার্কিং ডিরেক্টরি (Termux)")
-            .setMessage("রান করলে প্রোজেক্ট ফাইল এখানে কপি হবে। একই নামের ফাইল বদলে যাবে।")
-            .setView(input)
-            .setPositiveButton("সেট করুন") { _, _ ->
-                val path = input.text.toString().trim().trimEnd('/')
-                if (path.startsWith("~/") || path.startsWith("/")) {
-                    prefs.edit().putString("workdir", path).apply()
-                    cwd = ""
-                    toast("সেট হয়েছে: $path")
-                } else toast("পাথ ~/ অথবা / দিয়ে শুরু করুন")
-            }.setNegativeButton("বাতিল", null).show()
+    // Termux's folders are private to Termux, so Termux lists them for us.
+    private fun browse(path: String, newFolder: String = "") {
+        if (checkSelfPermission(PERM) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(PERM), 1)
+            return
+        }
+        val script = "p=\$1; p=\"\${p/#\\~/\$HOME}\"; [ -n \"\$2\" ] && mkdir -p \"\$p/\$2\" && p=\"\$p/\$2\"; " +
+            "cd \"\$p\" 2>/dev/null || cd \"\$HOME\"; pwd; ls -1Ap | head -300"
+        launch(listOf("-c", script, "ide", path, newFolder), terminal = false, browsing = true)
+    }
+
+    private fun showFolder(lines: List<String>) {
+        val path = lines.firstOrNull()?.takeIf { it.startsWith("/") } ?: return toast("ফোল্ডার পড়া যায়নি। Termux সেটআপ দেখুন")
+        val entries = lines.drop(1).filter { it.isNotEmpty() }.sortedBy { !it.endsWith("/") }
+        val items = listOf("⬆ ওপরের ফোল্ডার", "🏠 Termux হোম", "📱 ফোন স্টোরেজ") +
+            entries.map { if (it.endsWith("/")) "📂 $it" else "📄 $it" }
+        AlertDialog.Builder(this).setTitle(path)
+            .setItems(items.toTypedArray()) { _, i ->
+                val next = when (i) {
+                    0 -> path.substringBeforeLast('/').ifEmpty { "/" }
+                    1 -> "~"
+                    2 -> "/sdcard"
+                    else -> entries[i - 3].let { if (it.endsWith("/")) "${path.trimEnd('/')}/${it.dropLast(1)}" else path }
+                }
+                browse(next)
+            }
+            .setPositiveButton("এটি বাছুন") { _, _ ->
+                prefs.edit().putString("workdir", path).apply()
+                cwd = ""
+                toast("ওয়ার্কিং ডিরেক্টরি: $path")
+            }
+            .setNeutralButton("+ ফোল্ডার") { _, _ ->
+                val input = field("নতুন ফোল্ডারের নাম").apply { setTextColor(Color.BLACK) }
+                AlertDialog.Builder(this).setView(input)
+                    .setPositiveButton("তৈরি করুন") { _, _ -> browse(path, input.text.toString().trim()) }.show()
+            }
+            .setNegativeButton("বাতিল", null).show()
     }
 
     private fun insert(t: String) {
@@ -446,6 +492,10 @@ class MainActivity : Activity() {
         val args = mutableListOf("-c", script, "ide", cwd, command, stdin.text.toString(), workDir())
         dir.walkTopDown().filter { it.isFile }.forEach { args += it.relativeTo(dir).path; args += it.readText() }
         if (args.sumOf { it.length } > 100000) return toast("প্রোজেক্টটি পাঠানোর জন্য বেশি বড়")
+        launch(args, terminal)
+    }
+
+    private fun launch(args: List<String>, terminal: Boolean, browsing: Boolean = false) {
         val intent = Intent("com.termux.RUN_COMMAND")
             .setClassName("com.termux", "com.termux.app.RunCommandService")
             .putExtra("com.termux.RUN_COMMAND_PATH", "$BIN/bash")
@@ -457,7 +507,7 @@ class MainActivity : Activity() {
                 (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
             intent.putExtra("com.termux.RUN_COMMAND_PENDING_INTENT", PendingIntent.getBroadcast(
                 this, System.currentTimeMillis().toInt(),
-                Intent("com.droidide.RESULT").setPackage(packageName), flags))
+                Intent("com.droidide.RESULT").setPackage(packageName).putExtra("browse", browsing), flags))
         }
         try {
             checkNotNull(startService(intent)) { "Termux পাওয়া যায়নি" }
