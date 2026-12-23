@@ -52,6 +52,8 @@ class MainActivity : Activity() {
     private val dir by lazy { File(filesDir, "projects").apply { mkdirs() } }
     private var name = "main.py"
     private var cwd = ""
+    private val defaultDir = "~/droidide/workspace"
+    private fun workDir() = prefs.getString("workdir", defaultDir)!!
     private lateinit var outline: LinearLayout
     private val sides = mutableMapOf<View, Int>()
 
@@ -76,6 +78,12 @@ class MainActivity : Activity() {
         background = GradientDrawable().apply { setColor(Color.parseColor(bg)); cornerRadius = dp(10).toFloat() }
         layoutParams = LinearLayout.LayoutParams(-2, -2).apply { setMargins(dp(3), dp(3), dp(3), dp(3)) }
         setOnClickListener { action() }
+    }
+
+    private fun grip(v: TextView) = v.apply {
+        gravity = Gravity.CENTER
+        setTextColor(Color.WHITE)
+        background = GradientDrawable().apply { setColor(Color.parseColor("#3D59A1")); cornerRadius = dp(12).toFloat() }
     }
 
     private fun row(vararg views: View) = HorizontalScrollView(this).apply {
@@ -117,6 +125,8 @@ class MainActivity : Activity() {
         val keys = listOf("⇥", "{", "}", "(", ")", "[", "]", ";", ":", "\"", "'", "=", "<", ">", "/")
             .map { k -> chip(k) { insert(if (k == "⇥") "    " else k) } }
         val main = column(bar)
+        val settingsGrip = grip(label("▼ সেটিংস (নিচে টানুন)"))
+        main.addView(settingsGrip, LinearLayout.LayoutParams(-1, -2))
         main.addView(editor, LinearLayout.LayoutParams(-1, 0, 1f))
         main.addView(row(*keys.toTypedArray()))
         val bottomGrip = chip("▲ ফলাফল ও শেল (ওপরে টানুন)") {}
@@ -126,13 +136,13 @@ class MainActivity : Activity() {
         tree = column()
         val leftTitle = label("⇔ প্রোজেক্ট")
         leftPanel = column(leftTitle,
-            row(chip("+ ফাইল") { create(false) }, chip("+ ফোল্ডার") { create(true) }),
+            row(chip("+ ফাইল") { create(false) }, chip("+ ফোল্ডার") { create(true) }, chip("📍") { chooseDir() }),
             ScrollView(this).apply { addView(tree) })
 
         // Top: settings, editor tools and language packs
         val find = field("খুঁজুন")
         val repl = field("বদলে লিখুন")
-        val settings = column(label("সেটিংস"), find, repl,
+        val settings = column(label("সেটিংস"), chip("📍 ওয়ার্কিং ডিরেক্টরি") { chooseDir() }, find, repl,
             row(chip("খুঁজুন") { findNext(find.text.toString()) },
                 chip("সব বদলান") {
                     val q = find.text.toString()
@@ -192,9 +202,10 @@ class MainActivity : Activity() {
         root.addView(main)
         // Grab handles on the left and right edges
         val handles = listOf(Gravity.START, Gravity.END).map { g ->
-            label("┃").apply {
-                gravity = Gravity.CENTER
-                root.addView(this, FrameLayout.LayoutParams(dp(22), dp(120), g or Gravity.CENTER_VERTICAL))
+            grip(label(if (g == Gravity.START) "›" else "‹")).apply {
+                textSize = 24f
+                alpha = 0.85f
+                root.addView(this, FrameLayout.LayoutParams(dp(30), dp(140), g or Gravity.CENTER_VERTICAL))
                 // Keep Android's back gesture from taking over the drag.
                 if (Build.VERSION.SDK_INT >= 29) addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
                     v.systemGestureExclusionRects = listOf(android.graphics.Rect(0, 0, v.width, v.height))
@@ -214,13 +225,14 @@ class MainActivity : Activity() {
         panel(rightPanel, w, -1, Gravity.END)
         panel(topPanel, -1, h * 7 / 10, Gravity.TOP)
         panel(bottomPanel, -1, h / 2, Gravity.BOTTOM)
+        listOf(leftTitle, rightTitle, topGrip, bottomTitle).forEach { grip(it); it.setPadding(dp(8), dp(14), dp(8), dp(14)) }
         sides[leftPanel] = Gravity.START
         sides[rightPanel] = Gravity.END
         sides[topPanel] = Gravity.TOP
         sides[bottomPanel] = Gravity.BOTTOM
         listOf(handles[0], leftTitle).forEach { drag(it, leftPanel) }
         listOf(handles[1], rightTitle).forEach { drag(it, rightPanel) }
-        listOf(header, topGrip).forEach { drag(it, topPanel) }
+        listOf(header, settingsGrip, topGrip).forEach { drag(it, topPanel) }
         listOf(bottomGrip, bottomTitle).forEach { drag(it, bottomPanel) }
         setContentView(root)
 
@@ -359,6 +371,21 @@ class MainActivity : Activity() {
             }.show()
     }
 
+    private fun chooseDir() {
+        val input = field(defaultDir).apply { setTextColor(Color.BLACK); setText(workDir()) }
+        AlertDialog.Builder(this).setTitle("ওয়ার্কিং ডিরেক্টরি (Termux)")
+            .setMessage("রান করলে প্রোজেক্ট ফাইল এখানে কপি হবে। একই নামের ফাইল বদলে যাবে।")
+            .setView(input)
+            .setPositiveButton("সেট করুন") { _, _ ->
+                val path = input.text.toString().trim().trimEnd('/')
+                if (path.startsWith("~/") || path.startsWith("/")) {
+                    prefs.edit().putString("workdir", path).apply()
+                    cwd = ""
+                    toast("সেট হয়েছে: $path")
+                } else toast("পাথ ~/ অথবা / দিয়ে শুরু করুন")
+            }.setNegativeButton("বাতিল", null).show()
+    }
+
     private fun insert(t: String) {
         val a = minOf(editor.selectionStart, editor.selectionEnd).coerceAtLeast(0)
         val z = maxOf(editor.selectionStart, editor.selectionEnd).coerceAtLeast(0)
@@ -408,15 +435,15 @@ class MainActivity : Activity() {
         }
         save()
         // Copy every project file into Termux, then run the command there.
-        var script = "d=\$HOME/droidide/workspace; mkdir -p \"\$d\"; cd \"\$d\"; " +
-            "w=\$1; c=\$2; in=\$3; shift 3; " +
+        var script = "d=\$4; d=\"\${d/#\\~/\$HOME}\"; mkdir -p \"\$d\" && cd \"\$d\" || exit 1; " +
+            "w=\$1; c=\$2; in=\$3; shift 4; " +
             "while [ \$# -gt 1 ]; do mkdir -p \"\$(dirname \"\$1\")\"; printf '%s' \"\$2\" > \"\$1\"; shift 2; done; "
         script += when {
             shell -> "[ -n \"\$w\" ] && cd \"\$w\"; eval \"\$c\"; echo; echo \"__CWD__\$PWD\""
             terminal -> "eval \"\$c\"; echo; read -p 'Press Enter to close...'"
             else -> "printf '%s' \"\$in\" | timeout 60 bash -c \"\$c\""
         }
-        val args = mutableListOf("-c", script, "ide", cwd, command, stdin.text.toString())
+        val args = mutableListOf("-c", script, "ide", cwd, command, stdin.text.toString(), workDir())
         dir.walkTopDown().filter { it.isFile }.forEach { args += it.relativeTo(dir).path; args += it.readText() }
         if (args.sumOf { it.length } > 100000) return toast("প্রোজেক্টটি পাঠানোর জন্য বেশি বড়")
         val intent = Intent("com.termux.RUN_COMMAND")
