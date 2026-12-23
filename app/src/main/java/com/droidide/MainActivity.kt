@@ -52,6 +52,8 @@ class MainActivity : Activity() {
     private val dir by lazy { File(filesDir, "projects").apply { mkdirs() } }
     private var name = "main.py"
     private var cwd = ""
+    private lateinit var outline: LinearLayout
+    private val sides = mutableMapOf<View, Int>()
 
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
@@ -110,25 +112,27 @@ class MainActivity : Activity() {
             addView(header)
             addView(chip("▶", "#2E7D32") { runFile(false) })
             addView(chip("⚙") { show(topPanel) })
-            addView(chip("📦") { show(rightPanel) })
+            addView(chip("🧰") { show(rightPanel) })
         }
         val keys = listOf("⇥", "{", "}", "(", ")", "[", "]", ";", ":", "\"", "'", "=", "<", ">", "/")
             .map { k -> chip(k) { insert(if (k == "⇥") "    " else k) } }
         val main = column(bar)
         main.addView(editor, LinearLayout.LayoutParams(-1, 0, 1f))
         main.addView(row(*keys.toTypedArray()))
-        main.addView(chip("▲ ফলাফল ও শেল") { show(bottomPanel) }, LinearLayout.LayoutParams(-1, -2))
+        val bottomGrip = chip("▲ ফলাফল ও শেল (ওপরে টানুন)") {}
+        main.addView(bottomGrip, LinearLayout.LayoutParams(-1, -2))
 
         // Left: files and folders
         tree = column()
-        leftPanel = column(label("প্রোজেক্ট"),
+        val leftTitle = label("⇔ প্রোজেক্ট")
+        leftPanel = column(leftTitle,
             row(chip("+ ফাইল") { create(false) }, chip("+ ফোল্ডার") { create(true) }),
             ScrollView(this).apply { addView(tree) })
 
-        // Top: editor tools
+        // Top: settings, editor tools and language packs
         val find = field("খুঁজুন")
         val repl = field("বদলে লিখুন")
-        topPanel = column(label("টুলস"), find, repl,
+        val settings = column(label("সেটিংস"), find, repl,
             row(chip("খুঁজুন") { findNext(find.text.toString()) },
                 chip("সব বদলান") {
                     val q = find.text.toString()
@@ -139,17 +143,36 @@ class MainActivity : Activity() {
                 chip("A−") { zoom(-1) }, chip("A+") { zoom(1) },
                 chip("💾 সেভ") { save(); toast("সেভ হয়েছে") }))
 
-        // Right: language packs
-        val packList = column()
-        langs.forEach { l -> packList.addView(chip("⬇ ${l.name}") { send(l.install, terminal = true) }) }
-        rightPanel = column(label("ল্যাঙ্গুয়েজ প্যাক"), chip("+ নতুন প্যাক") { addPack() },
-            ScrollView(this).apply { addView(packList) })
+        settings.addView(label("ল্যাঙ্গুয়েজ প্যাক"))
+        langs.forEach { l -> settings.addView(chip("⬇ ${l.name}") { send(l.install, terminal = true) }) }
+        settings.addView(chip("+ নতুন প্যাক") { addPack() })
+        val topGrip = label("═══  ওপরে টেনে বন্ধ করুন  ═══").apply { gravity = Gravity.CENTER }
+        topPanel = column(
+            ScrollView(this).apply { addView(settings); layoutParams = LinearLayout.LayoutParams(-1, 0, 1f) },
+            topGrip)
+
+        // Right: code outline and Git
+        outline = column()
+        val rightTitle = label("⇔ আউটলাইন ও Git")
+        fun git(t: String, c: String) = chip(t) {
+            if (bottomPanel.visibility != View.VISIBLE) show(bottomPanel)
+            output.append("$ $c\n")
+            send(c, shell = true)
+        }
+        rightPanel = column(rightTitle,
+            row(git("Git ইন্সটল", "pkg install -y git"), git("init", "git init"), git("status", "git status")),
+            row(git("commit", "git add -A && git -c user.name=DroidIDE -c user.email=ide@localhost commit -m update"),
+                git("log", "git log --oneline -15")),
+            label("ফাংশন ও ক্লাস"),
+            ScrollView(this).apply { addView(outline) })
 
         // Bottom: output and shell
         output = label("", "#ADDB67").apply { typeface = Typeface.MONOSPACE; textSize = 13f; setTextIsSelectable(true) }
         stdin = field("প্রোগ্রামের ইনপুট (stdin)")
         val cmd = field("$ কমান্ড লিখুন")
+        val bottomTitle = label("═══  নিচে টেনে বন্ধ করুন  ═══").apply { gravity = Gravity.CENTER }
         bottomPanel = column(
+            bottomTitle,
             row(chip("▶ রান", "#2E7D32") { runFile(false) }, chip("⌨ টার্মিনালে রান") { runFile(true) },
                 chip("মুছুন") { output.text = "" }, chip("✕") { hide() }),
             stdin,
@@ -167,10 +190,17 @@ class MainActivity : Activity() {
             setBackgroundColor(Color.parseColor("#151824"))
         }
         root.addView(main)
-        // Thin handles on the leftPanel and rightPanel edges
-        for ((g, p) in listOf(Gravity.START to leftPanel, Gravity.END to rightPanel))
-            root.addView(label("┃").apply { alpha = 0.6f; setPadding(0, dp(24), 0, dp(24)); setOnClickListener { show(p) } },
-                FrameLayout.LayoutParams(dp(14), -2, g or Gravity.CENTER_VERTICAL))
+        // Grab handles on the left and right edges
+        val handles = listOf(Gravity.START, Gravity.END).map { g ->
+            label("┃").apply {
+                gravity = Gravity.CENTER
+                root.addView(this, FrameLayout.LayoutParams(dp(22), dp(120), g or Gravity.CENTER_VERTICAL))
+                // Keep Android's back gesture from taking over the drag.
+                if (Build.VERSION.SDK_INT >= 29) addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+                    v.systemGestureExclusionRects = listOf(android.graphics.Rect(0, 0, v.width, v.height))
+                }
+            }
+        }
         val h = resources.displayMetrics.heightPixels
         val w = (resources.displayMetrics.widthPixels * 0.75).toInt()
         fun panel(v: View, width: Int, height: Int, g: Int) {
@@ -182,8 +212,16 @@ class MainActivity : Activity() {
         }
         panel(leftPanel, w, -1, Gravity.START)
         panel(rightPanel, w, -1, Gravity.END)
-        panel(topPanel, -1, -2, Gravity.TOP)
+        panel(topPanel, -1, h * 7 / 10, Gravity.TOP)
         panel(bottomPanel, -1, h / 2, Gravity.BOTTOM)
+        sides[leftPanel] = Gravity.START
+        sides[rightPanel] = Gravity.END
+        sides[topPanel] = Gravity.TOP
+        sides[bottomPanel] = Gravity.BOTTOM
+        listOf(handles[0], leftTitle).forEach { drag(it, leftPanel) }
+        listOf(handles[1], rightTitle).forEach { drag(it, rightPanel) }
+        listOf(header, topGrip).forEach { drag(it, topPanel) }
+        listOf(bottomGrip, bottomTitle).forEach { drag(it, bottomPanel) }
         setContentView(root)
 
         open(prefs.getString("last", "main.py")!!)
@@ -194,16 +232,80 @@ class MainActivity : Activity() {
     override fun onPause() { super.onPause(); save() }
     override fun onDestroy() { unregisterReceiver(receiver); super.onDestroy() }
 
-    private fun show(p: View) {
-        val wasOpen = p.visibility == View.VISIBLE
-        hide()
-        if (wasOpen) return
+    private fun horizontal(p: View) = sides[p] == Gravity.START || sides[p] == Gravity.END
+    private fun sign(p: View) = if (sides[p] == Gravity.START || sides[p] == Gravity.TOP) 1f else -1f
+    private fun size(p: View) = (if (horizontal(p)) p.layoutParams.width else p.layoutParams.height).toFloat()
+
+    // f is how far the panel is open, from 0 to 1.
+    private fun place(p: View, f: Float) {
+        val offset = -sign(p) * (1 - f) * size(p)
+        if (horizontal(p)) p.translationX = offset else p.translationY = offset
+    }
+
+    private fun prepare(p: View, f: Float) {
+        sides.keys.filter { it !== p }.forEach { it.visibility = View.GONE }
+        p.animate().cancel()
         if (p === leftPanel) refreshTree()
+        if (p === rightPanel) refreshOutline()
+        place(p, f)
         p.visibility = View.VISIBLE
-        p.alpha = 0f
-        p.translationX = if (p === leftPanel) -dp(200).toFloat() else if (p === rightPanel) dp(200).toFloat() else 0f
-        p.translationY = if (p === topPanel) -dp(200).toFloat() else if (p === bottomPanel) dp(200).toFloat() else 0f
-        p.animate().alpha(1f).translationX(0f).translationY(0f).setDuration(180).start()
+    }
+
+    private fun settle(p: View, open: Boolean) {
+        val end = if (open) 0f else -sign(p) * size(p)
+        val a = p.animate().setDuration(180)
+        if (horizontal(p)) a.translationX(end) else a.translationY(end)
+        a.withEndAction { if (!open) p.visibility = View.GONE }
+    }
+
+    private fun show(p: View) {
+        if (p.visibility == View.VISIBLE) return settle(p, false)
+        prepare(p, 0f)
+        settle(p, true)
+    }
+
+    private fun drag(grip: View, p: View) {
+        var down = 0f
+        var start = 0f
+        var f = 0f
+        var moved = false
+        val slop = android.view.ViewConfiguration.get(this).scaledTouchSlop
+        grip.setOnTouchListener { _, e ->
+            val pos = if (horizontal(p)) e.rawX else e.rawY
+            when (e.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN -> {
+                    down = pos; moved = false
+                    start = if (p.visibility == View.VISIBLE) 1f else 0f
+                    f = start
+                }
+                android.view.MotionEvent.ACTION_MOVE -> {
+                    if (!moved && Math.abs(pos - down) > slop) { moved = true; prepare(p, start) }
+                    if (moved) {
+                        f = (start + sign(p) * (pos - down) / size(p)).coerceIn(0f, 1f)
+                        place(p, f)
+                    }
+                }
+                android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
+                    if (moved) settle(p, if (start == 0f) f > 0.25f else f > 0.75f)
+                    else if (e.actionMasked == android.view.MotionEvent.ACTION_UP) show(p)
+                }
+            }
+            true
+        }
+    }
+
+    private fun refreshOutline() {
+        outline.removeAllViews()
+        val pattern = Regex("^\\s*(?:(?:public|private|static|async|pub)\\s+)*(def|class|function|fun|func|fn|struct)\\b.*")
+        var offset = 0
+        editor.text.toString().split("\n").forEachIndexed { n, line ->
+            val at = offset
+            if (pattern.matches(line)) outline.addView(label("${n + 1}: ${line.trim().take(40)}", "#D6DEEB").apply {
+                setOnClickListener { settle(rightPanel, false); editor.requestFocus(); editor.setSelection(at) }
+            })
+            offset += line.length + 1
+        }
+        if (outline.childCount == 0) outline.addView(label("কিছু পাওয়া যায়নি", "#5F7E97"))
     }
 
     private fun hide() = listOf(leftPanel, rightPanel, topPanel, bottomPanel).forEach { it.visibility = View.GONE }
