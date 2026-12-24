@@ -12,20 +12,21 @@ class SearchBar(c: Context, private val editor: CodeEditor) : LinearLayout(c) {
     private val replace = input("বদলে লিখুন")
     private val regex = check(".* Regex")
     private val case = check("Aa")
+    private val words = check("Words")
     private val count = TextView(c).apply { setTextColor(Color.parseColor("#7DCFFF")); setPadding(16, 0, 0, 0) }
 
     init {
         orientation = VERTICAL
-        setBackgroundColor(Color.parseColor("#1F2030"))
+        setBackgroundColor(Color.parseColor("#252526"))
         visibility = GONE
         addView(line(find, button("↑") { step(false) }, button("↓") { step(true) }, button("✕") { close() }))
         addView(line(replace, button("বদলান") { replaceOne() }, button("সব") { replaceAll() }))
-        addView(LinearLayout(c).apply { addView(regex); addView(case); addView(count) })
+        addView(LinearLayout(c).apply { addView(regex); addView(case); addView(words); addView(count) })
     }
 
     private fun input(h: String) = EditText(context).apply {
         hint = h; textSize = 14f; setSingleLine()
-        setTextColor(Color.WHITE); setHintTextColor(Color.parseColor("#7A88B8"))
+        setTextColor(Color.WHITE); setHintTextColor(Color.parseColor("#BBBBBB"))
     }
     private fun check(t: String) = CheckBox(context).apply { text = t; setTextColor(Color.WHITE) }
     private fun button(t: String, action: () -> Unit) = TextView(context).apply {
@@ -56,7 +57,12 @@ class SearchBar(c: Context, private val editor: CodeEditor) : LinearLayout(c) {
         var flags = Pattern.MULTILINE
         if (!regex.isChecked) flags = flags or Pattern.LITERAL
         if (!case.isChecked) flags = flags or Pattern.CASE_INSENSITIVE or Pattern.UNICODE_CASE
-        return try { Pattern.compile(q, flags) } catch (e: Exception) { count.text = "ভুল regex"; null }
+        var source = q
+        if (words.isChecked) {
+            flags = flags and Pattern.LITERAL.inv()
+            source = "\\b(?:" + (if (regex.isChecked) q else Pattern.quote(q)) + ")\\b"
+        }
+        return try { Pattern.compile(source, flags) } catch (e: Exception) { count.text = "ভুল regex"; null }
     }
 
     private fun matches(p: Pattern): List<IntRange> {

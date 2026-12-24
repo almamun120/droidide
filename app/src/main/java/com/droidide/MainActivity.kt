@@ -20,6 +20,12 @@ class MainActivity : Activity() {
     private val calls = mutableMapOf<Int, (String, String, Int) -> Unit>()
     private var nextId = (System.currentTimeMillis() % 100000).toInt()
     private var file = ""
+    private val tabs = mutableListOf<String>()
+    private lateinit var tabRow: LinearLayout
+    private lateinit var status: TextView
+    private val mods = mutableSetOf<String>()
+    private val modViews = mutableMapOf<String, TextView>()
+    private var overwrite = false
     private var saved = ""
     private var loaded = false
     private var cwd = ""
@@ -38,6 +44,7 @@ class MainActivity : Activity() {
     private val handles = mutableMapOf<String, View>()
 
     private val langs = mutableListOf(
+        Lang("Shell", "sh", "bash", "", "bash {file}"),
         Lang("Python", "py", "python", "", "python {file}"),
         Lang("JavaScript", "js", "nodejs", "", "node {file}"),
         Lang("C", "c", "clang", "clang -Wall {file} -o {name}", "./{name}"),
@@ -102,12 +109,12 @@ class MainActivity : Activity() {
 
     private fun drawTree() {
         tree.removeAllViews()
-        tree.addView(label("📍 ${workDir()}", "#7A88B8").apply { textSize = 12f })
+        tree.addView(label("📍 ${workDir()}", "#BBBBBB").apply { textSize = 12f })
         for ((dir, path) in entries) {
             val parts = path.split('/')
             if ((1 until parts.size).any { parts.take(it).joinToString("/") !in expanded }) continue
             val icon = if (!dir) "📄" else if (path in expanded) "▾ 📂" else "▸ 📁"
-            tree.addView(label("$icon ${parts.last()}", if (path == file) "#7DCFFF" else "#D5DBF5").apply {
+            tree.addView(label("$icon ${parts.last()}", if (path == file) "#FFFFFF" else "#CCCCCC").apply {
                 setPadding(dp(12 + 16 * (parts.size - 1)), dp(9), dp(8), dp(9))
                 setOnClickListener {
                     if (!dir) { openFile(path); hide() }
@@ -127,14 +134,19 @@ class MainActivity : Activity() {
                     save()
                     termux("[ ! -e \"\$2\" ] && mv -- \"\$1\" \"\$2\" || { echo 'রিনেম হয়নি' >&2; exit 1; }", path, new) { _, e, c ->
                         if (c != 0) toast(e)
-                        else if (file == path || file.startsWith("$path/")) { file = new + file.removePrefix(path); header.text = file }
+                        else {
+                            for (n in tabs.indices) if (tabs[n] == path || tabs[n].startsWith("$path/")) tabs[n] = new + tabs[n].removePrefix(path)
+                            if (file == path || file.startsWith("$path/")) { file = new + file.removePrefix(path); header.text = file }
+                            drawTabs()
+                        }
                         refreshTree()
                     }
                 }
                 1 -> AlertDialog.Builder(this).setMessage("$path স্থায়ীভাবে মুছবেন?")
                     .setPositiveButton("মুছুন") { _, _ ->
                         termux("rm -rf -- \"\$1\"", path) { _, _, _ ->
-                            if (file == path || file.startsWith("$path/")) closeFile()
+                            tabs.removeAll { it == path || it.startsWith("$path/") }
+                            if (file == path || file.startsWith("$path/")) closeFile() else drawTabs()
                             refreshTree()
                         }
                     }.setNegativeButton("বাতিল", null).show()
@@ -157,6 +169,7 @@ class MainActivity : Activity() {
         file = ""; loaded = false; saved = ""
         editor.setText(""); editor.isEnabled = false
         header.text = "ফাইল বাছুন"
+        drawTabs()
     }
 
     private fun openFile(path: String) {
@@ -173,6 +186,8 @@ class MainActivity : Activity() {
             editor.isEnabled = true
             saved = out; loaded = true
             header.text = path
+            if (path !in tabs) tabs.add(path)
+            drawTabs()
             prefs.edit().putString("last", path).apply()
         }
     }
@@ -183,7 +198,7 @@ class MainActivity : Activity() {
         if (!loaded || text == saved) return
         val path = file
         termux("printf '%s' \"\$2\" > \"\$1\"", path, text) { _, e, c ->
-            if (c != 0) toast(e) else if (file == path) saved = text
+            if (c != 0) toast(e) else if (file == path) { saved = text; drawTabs() }
         }
     }
 
@@ -202,13 +217,194 @@ class MainActivity : Activity() {
                     })
                 }
                 .setPositiveButton("এটি বাছুন") { _, _ ->
-                    save(); closeFile(); expanded.clear(); cwd = ""
+                    save(); tabs.clear(); closeFile(); expanded.clear(); cwd = ""
                     prefs.edit().putString("workdir", here).apply()
                     refreshTree()
                     show("left")
                 }
                 .setNegativeButton("বাতিল", null).show()
         }
+    }
+
+    private fun dirty() = loaded && editor.text.toString() != saved
+
+    private fun drawTabs() {
+        tabRow.removeAllViews()
+        for (t in tabs) {
+            val active = t == file
+            val mark = if (active && dirty()) " ●" else ""
+            tabRow.addView(label(t.substringAfterLast('/') + mark, if (active) "#FFFFFF" else "#969696").apply {
+                setBackgroundColor(Color.parseColor(if (active) "#1E1E1E" else "#2D2D2D"))
+                setPadding(dp(12), dp(8), dp(12), dp(8))
+                setOnClickListener { openFile(t) }
+                setOnLongClickListener {
+                    if (t == file) save()
+                    tabs.remove(t)
+                    if (t == file) { closeFile(); tabs.lastOrNull()?.let { openFile(it) } } else drawTabs()
+                    true
+                }
+            })
+        }
+    }
+
+    private fun updateStatus() {
+        val text = editor.text.toString()
+        val pos = editor.selectionEnd.coerceIn(0, text.length)
+        val before = text.substring(0, pos)
+        val line = before.count { it == '\n' } + 1
+        val col = pos - before.lastIndexOf('\n')
+        val selected = Math.abs(editor.selectionEnd - editor.selectionStart)
+        status.text = "UTF-8   Ln $line:$col|${text.count { it == '\n' } + 1}   Sel $selected   " +
+            "Ch $pos|${text.length}   ${if (overwrite) "OVR" else "INS"}"
+    }
+
+    // ---------- Keys ----------
+    private fun toggle(m: String) {
+        if (!mods.remove(m)) mods.add(m)
+        modViews.forEach { (k, v) -> v.background = shape(if (k in mods) "#007ACC" else "#333333", 4) }
+    }
+
+    private fun shortcut(c: Char) {
+        when (c.lowercaseChar()) {
+            's' -> save()
+            'f' -> openSearch()
+            'z' -> editor.onTextContextMenuItem(android.R.id.undo)
+            'y' -> editor.onTextContextMenuItem(android.R.id.redo)
+            'a' -> editor.selectAll()
+            'c' -> editor.onTextContextMenuItem(android.R.id.copy)
+            'x' -> editor.onTextContextMenuItem(android.R.id.cut)
+            'v' -> editor.onTextContextMenuItem(android.R.id.paste)
+        }
+    }
+
+    private fun arrow(k: String) {
+        val t = editor.text
+        val l = editor.layout ?: return
+
+        val shift = "⇧" in mods
+        if ("Alt" in mods) {
+            val line = l.getLineForOffset(editor.selectionEnd)
+            val to = when (k) { "←" -> l.getLineStart(line); "→" -> l.getLineVisibleEnd(line); "↑" -> 0; else -> t.length }
+            if (shift) editor.setSelection(editor.selectionStart, to) else editor.setSelection(to)
+        } else when (k) {
+            "←" -> if (shift) android.text.Selection.extendLeft(t, l) else android.text.Selection.moveLeft(t, l)
+            "→" -> if (shift) android.text.Selection.extendRight(t, l) else android.text.Selection.moveRight(t, l)
+            "↑" -> if (shift) android.text.Selection.extendUp(t, l) else android.text.Selection.moveUp(t, l)
+            else -> if (shift) android.text.Selection.extendDown(t, l) else android.text.Selection.moveDown(t, l)
+        }
+    }
+
+    // ---------- Menu ----------
+    private fun openSearch() { if (search.visibility != View.VISIBLE) search.toggle() }
+
+    private fun menu(anchor: View) {
+        val names = listOf("Save as…", "Find…", "Replace…", "Highlight as…", "Font size", "Share", "Print",
+            "Execute…", "Add to Home screen", "Insert color", "Reload", "⚙ সেটিংস")
+        val m = PopupMenu(this, anchor)
+        names.forEachIndexed { i, n -> m.menu.add(0, i, i, n) }
+        m.setOnMenuItemClickListener {
+            val i = it.itemId
+            if (i == 11) show("top")
+            else if (!loaded) toast("আগে একটি ফাইল খুলুন")
+            else when (i) {
+                0 -> saveAs()
+                1, 2 -> openSearch()
+                3 -> {
+                    val types = arrayOf("sh", "py", "js", "c", "cpp", "java", "kt", "go", "rs", "php", "rb", "lua")
+                    AlertDialog.Builder(this).setTitle("Highlight as").setItems(types) { _, n -> editor.ext = types[n] }.show()
+                }
+                4 -> fontSize()
+                5 -> startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain")
+                    .putExtra(Intent.EXTRA_TEXT, editor.text.toString()), "Share"))
+                6 -> printFile()
+                7 -> execute()
+                8 -> addShortcut()
+                9 -> insertColor()
+                10 -> if (!dirty()) reload() else AlertDialog.Builder(this).setMessage("সেভ না করা পরিবর্তন মুছে যাবে।")
+                    .setPositiveButton("Reload") { _, _ -> reload() }.setNegativeButton("বাতিল", null).show()
+            }
+            true
+        }
+        m.show()
+    }
+
+    private fun reload() { val p = file; loaded = false; openFile(p) }
+
+    private fun saveAs() {
+        ask("Save as", file) { new ->
+        val text = editor.text.toString()
+        termux("[ ! -e \"\$1\" ] || { echo 'এই নামে ফাইল আছে' >&2; exit 1; }; " +
+            "mkdir -p -- \"\$(dirname -- \"\$1\")\" && printf '%s' \"\$2\" > \"\$1\"", new, text) { _, e, c ->
+            if (c != 0) toast(e) else { loaded = false; openFile(new) }
+        }
+    }
+
+    }
+
+    private fun slider(max: Int, value: Int, changed: (Int) -> Unit) = SeekBar(this).apply {
+        this.max = max
+        progress = value
+        setPadding(dp(24), dp(12), dp(24), dp(12))
+        setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(b: SeekBar, p: Int, user: Boolean) = changed(p)
+            override fun onStartTrackingTouch(b: SeekBar) {}
+            override fun onStopTrackingTouch(b: SeekBar) {}
+        })
+    }
+
+    private fun fontSize() {
+        val now = (editor.textSize / resources.displayMetrics.scaledDensity).toInt()
+        val bar = slider(20, now - 8) { editor.textSize = (it + 8).toFloat() }
+        AlertDialog.Builder(this).setTitle("Font size").setView(bar).setPositiveButton("ঠিক আছে", null).show()
+    }
+
+    private fun insertColor() {
+        val rgb = intArrayOf(0, 122, 204)
+        val preview = label("").apply { gravity = Gravity.CENTER; textSize = 18f }
+        fun hex() = "#%02X%02X%02X".format(rgb[0], rgb[1], rgb[2])
+        fun paint() { preview.text = hex(); preview.setBackgroundColor(Color.parseColor(hex())) }
+        val box = column(preview)
+        for (i in 0..2) box.addView(slider(255, rgb[i]) { rgb[i] = it; paint() })
+        paint()
+        AlertDialog.Builder(this).setTitle("Insert color").setView(box).setPositiveButton("বসান") { _, _ ->
+            editor.text.replace(editor.selectionStart.coerceAtLeast(0), editor.selectionEnd.coerceAtLeast(0).let {
+                maxOf(it, editor.selectionStart) }, hex())
+        }.show()
+    }
+
+    private var printer: android.webkit.WebView? = null
+    private fun printFile() {
+        val name = file.substringAfterLast('/')
+        val web = android.webkit.WebView(this)
+        web.webViewClient = object : android.webkit.WebViewClient() {
+            override fun onPageFinished(v: android.webkit.WebView, url: String) {
+                (getSystemService(PRINT_SERVICE) as android.print.PrintManager)
+                    .print(name, v.createPrintDocumentAdapter(name), null)
+            }
+        }
+        val body = android.text.TextUtils.htmlEncode(editor.text.toString())
+        web.loadDataWithBaseURL(null, "<pre style='white-space:pre-wrap'>$body</pre>", "text/html", "UTF-8", null)
+        printer = web
+    }
+
+    private fun execute() {
+        val input = field("কমান্ড").apply { setText((lang()?.run ?: "bash {file}").replace("{file}", file)
+            .replace("{name}", file.substringBeforeLast('.'))) }
+        AlertDialog.Builder(this).setTitle("Execute").setView(input).setPositiveButton("চালান") { _, _ ->
+            save()
+            termux("eval \"\$1\"", input.text.toString(), terminal = true)
+        }.show()
+    }
+
+    private fun addShortcut() {
+        if (Build.VERSION.SDK_INT < 26) return toast("এই অ্যান্ড্রয়েডে সমর্থন নেই")
+        val open = Intent(this, MainActivity::class.java).setAction(Intent.ACTION_VIEW)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+            .putExtra("path", file).putExtra("dir", workDir())
+        val info = android.content.pm.ShortcutInfo.Builder(this, "${workDir()}/$file")
+            .setShortLabel(file.substringAfterLast('/')).setIntent(open)
+            .setIcon(android.graphics.drawable.Icon.createWithResource(this, R.mipmap.ic_launcher)).build()
+        getSystemService(android.content.pm.ShortcutManager::class.java).requestPinShortcut(info, null)
     }
 
     // ---------- Build and run ----------
@@ -247,7 +443,7 @@ class MainActivity : Activity() {
             Triple("args", "প্রোগ্রাম আর্গুমেন্ট", ""), Triple("time", "টাইমআউট (সেকেন্ড)", "60"))
         val inputs = rows.map { field(it.second).apply { setText(param(it.first, it.third)) } }
         val auto = CheckBox(this).apply { text = "রানের আগে বিল্ড করুন"; isChecked = param("auto", "yes") == "yes" }
-        val box = column(label("{file} = ফাইল, {name} = এক্সটেনশন ছাড়া নাম", "#7A88B8"))
+        val box = column(label("{file} = ফাইল, {name} = এক্সটেনশন ছাড়া নাম", "#BBBBBB"))
         rows.forEachIndexed { i, row -> box.addView(label(row.second)); box.addView(inputs[i]) }
         box.addView(auto)
         AlertDialog.Builder(this).setTitle("Build / Run প্যারামিটার").setView(ScrollView(this).apply { addView(box) })
@@ -278,13 +474,13 @@ class MainActivity : Activity() {
     // ---------- UI helpers ----------
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
     private fun toast(t: String) = Toast.makeText(this, t.ifBlank { "কাজটি হয়নি" }, Toast.LENGTH_LONG).show()
-    private fun shape(c: String, r: Int = 12) = GradientDrawable().apply { setColor(Color.parseColor(c)); cornerRadius = dp(r).toFloat() }
+    private fun shape(c: String, r: Int = 4) = GradientDrawable().apply { setColor(Color.parseColor(c)); cornerRadius = dp(r).toFloat() }
 
-    private fun label(t: String, c: String = "#D5DBF5") = TextView(this).apply {
+    private fun label(t: String, c: String = "#CCCCCC") = TextView(this).apply {
         text = t; textSize = 14f; setTextColor(Color.parseColor(c)); setPadding(dp(8), dp(8), dp(8), dp(8))
     }
 
-    private fun chip(t: String, bg: String = "#24283B", action: () -> Unit) = label(t).apply {
+    private fun chip(t: String, bg: String = "#333333", action: () -> Unit) = label(t).apply {
         gravity = Gravity.CENTER
         setPadding(dp(12), dp(9), dp(12), dp(9))
         background = shape(bg)
@@ -333,7 +529,11 @@ class MainActivity : Activity() {
             val moved = if (horizontal(k)) p.translationX else p.translationY
             val shown = if (isOpen(k)) size(k) - Math.abs(moved) else 0f
             if (isOpen(k)) shade = shown / size(k)
-            handles[k]?.translationX = sign(k) * shown
+            (handles[k] as? TextView)?.let {
+                it.translationX = sign(k) * shown
+                val opened = isOpen(k) && shown > size(k) / 2
+                it.text = if ((k == "left") != opened) "›" else "‹"
+            }
         }
         val covered = isOpen("top") || isOpen("bottom")
         handles.values.forEach { it.visibility = if (covered) View.GONE else View.VISIBLE }
@@ -420,49 +620,82 @@ class MainActivity : Activity() {
         val filter = IntentFilter("com.droidide.RESULT")
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
         else registerReceiver(receiver, filter)
-        window.statusBarColor = Color.parseColor("#16161E")
-        window.navigationBarColor = Color.parseColor("#16161E")
+        window.statusBarColor = Color.parseColor("#1E1E1E")
+        window.navigationBarColor = Color.parseColor("#1E1E1E")
 
         editor = CodeEditor(this)
-        header = label("", "#7DCFFF").apply { textSize = 15f; setSingleLine(); layoutParams = LinearLayout.LayoutParams(0, -2, 1f) }
+        header = label("", "#FFFFFF").apply { textSize = 15f; setSingleLine(); layoutParams = LinearLayout.LayoutParams(0, -2, 1f) }
         search = SearchBar(this, editor)
         val bar = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(4), dp(4), dp(4), dp(4))
+            setBackgroundColor(Color.parseColor("#3C3C3C"))
             addView(chip("☰") { show("left") })
             addView(header)
-            addView(chip("🔨", "#7A5C1E") { runTask(true) })
-            addView(chip("▶", "#2E6B45") { runTask(false) })
-            addView(chip("🔍") { search.toggle() })
-            addView(chip("⚙") { show("top") })
+            addView(chip("↶") { editor.onTextContextMenuItem(android.R.id.undo) })
+            addView(chip("↷") { editor.onTextContextMenuItem(android.R.id.redo) })
+            addView(chip("💾") { save() })
+            var more: View? = null
+            more = chip("⋮") { menu(more!!) }
+            addView(more)
         }
-        val bottomGrip = chip("▲  ফলাফল ও শেল", "#2F3B66") {}
+        tabRow = LinearLayout(this)
+        val tabBar = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(Color.parseColor("#252526"))
+            addView(HorizontalScrollView(context).apply { addView(tabRow) }, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(chip("🔨", "#6B5A1E") { runTask(true) })
+            addView(chip("▶", "#16825D") { runTask(false) })
+        }
+        status = label("", "#FFFFFF").apply {
+            textSize = 11f; setSingleLine(); setBackgroundColor(Color.parseColor("#007ACC"))
+            setPadding(dp(8), dp(3), dp(8), dp(3))
+            setOnClickListener { overwrite = !overwrite; updateStatus() }
+        }
+        editor.onCursor = { updateStatus() }
+        editor.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(t: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(t: CharSequence, start: Int, before: Int, count: Int) {
+                if (!loaded || count != before + 1) return
+                val at = start + count - 1
+                val typed = t[at]
+                if ("Ctrl" in mods) editor.post { editor.text.delete(at, at + 1); toggle("Ctrl"); shortcut(typed) }
+                else if (overwrite && before == 0 && typed != '\n' && at + 1 < t.length && t[at + 1] != '\n')
+                    editor.post { editor.text.delete(at + 1, at + 2) }
+            }
+            override fun afterTextChanged(e: android.text.Editable) {
+                if (loaded && tabRow.childCount > 0) {
+                    val tab = tabRow.getChildAt(tabs.indexOf(file).coerceAtLeast(0)) as TextView
+                    tab.text = file.substringAfterLast('/') + if (dirty()) " ●" else ""
+                }
+            }
+        })
+        val bottomGrip = chip("▲  ফলাফল ও শেল", "#37373D") {}
         // Order: arrows, then $ @ ; * #, then brackets, then the rest.
         val symbols = listOf("←", "↑", "↓", "→", "\$", "@", ";", "*", "#",
             "{", "}", "(", ")", "[", "]", "<", ">",
             "⇥", "=", "\"", "'", ":", ".", ",", "+", "-", "_", "/", "\\", "&", "|", "!", "?", "%")
         val keys = symbols.map { k ->
             chip(k) {
-                val layout = editor.layout
-                if (!editor.isEnabled || layout == null || editor.selectionStart < 0) return@chip
+                if (!editor.isEnabled || editor.selectionStart < 0) return@chip
                 editor.requestFocus()
-                when (k) {
-                    "←" -> android.text.Selection.moveLeft(editor.text, layout)
-                    "→" -> android.text.Selection.moveRight(editor.text, layout)
-                    "↑" -> android.text.Selection.moveUp(editor.text, layout)
-                    "↓" -> android.text.Selection.moveDown(editor.text, layout)
-                    else -> {
-                        val a = editor.selectionStart
-                        val z = editor.selectionEnd
-                        editor.text.replace(minOf(a, z), maxOf(a, z), if (k == "⇥") "    " else k)
-                    }
+                if (k in "←↑↓→") arrow(k)
+                else if ("Ctrl" in mods && k.length == 1) { toggle("Ctrl"); shortcut(k[0]) }
+                else {
+                    val a = editor.selectionStart
+                    val z = editor.selectionEnd
+                    editor.text.replace(minOf(a, z), maxOf(a, z), if (k == "⇥") "    " else k)
                 }
                 editor.bringPointIntoView(editor.selectionEnd)
             }
         }
-        val main = column(bar, search)
+        val modRow = row(*listOf("⇧", "Ctrl", "Alt").map { m ->
+            chip(m) { toggle(m) }.also { modViews[m] = it }
+        }.toTypedArray())
+        val main = column(bar, tabBar, search)
         main.addView(editor, LinearLayout.LayoutParams(-1, 0, 1f))
         main.addView(row(*keys.toTypedArray()))
+        main.addView(modRow)
+        main.addView(status, LinearLayout.LayoutParams(-1, -2))
         main.addView(bottomGrip, LinearLayout.LayoutParams(-1, -2))
 
         tree = column()
@@ -478,13 +711,13 @@ class MainActivity : Activity() {
                 chip("A−") { editor.textSize = editor.textSize / resources.displayMetrics.scaledDensity - 1 },
                 chip("A+") { editor.textSize = editor.textSize / resources.displayMetrics.scaledDensity + 1 },
                 chip("💾") { save() }),
-            label("ল্যাঙ্গুয়েজ প্যাক", "#7A88B8"))
+            label("ল্যাঙ্গুয়েজ প্যাক", "#BBBBBB"))
         langs.forEach { l -> settings.addView(chip("⬇ ${l.name}") { termux("pkg install -y ${l.install}", terminal = true) }) }
         settings.addView(chip("+ নতুন প্যাক") { addPack() })
         val topGrip = label("━━━")
         val top = column(scroll(settings), topGrip)
 
-        output = label("", "#9ECE6A").apply { typeface = Typeface.MONOSPACE; textSize = 13f; setTextIsSelectable(true) }
+        output = label("", "#B5CEA8").apply { typeface = Typeface.MONOSPACE; textSize = 13f; setTextIsSelectable(true) }
         stdin = field("প্রোগ্রামের ইনপুট (stdin)")
         val cmd = field("$ কমান্ড")
         fun shell(c: String) {
@@ -497,7 +730,7 @@ class MainActivity : Activity() {
         }
         val bottomTitle = label("━━━")
         val bottom = column(bottomTitle,
-            row(chip("🔨 বিল্ড", "#7A5C1E") { runTask(true) }, chip("▶ রান", "#2E6B45") { runTask(false) },
+            row(chip("🔨 বিল্ড", "#6B5A1E") { runTask(true) }, chip("▶ রান", "#16825D") { runTask(false) },
                 chip("⌨ টার্মিনালে রান") { runTask(false, true) }, chip("⚙ প্যারামিটার") { params() }, chip("মুছুন") { output.text = "" }),
             stdin, scroll(output, true),
             LinearLayout(this).apply {
@@ -511,17 +744,17 @@ class MainActivity : Activity() {
             row(chip("Git ইন্সটল") { shell("pkg install -y git") }, chip("init") { shell("git init") }, chip("status") { shell("git status") }),
             row(chip("commit") { shell("git add -A && git -c user.name=DroidIDE -c user.email=ide@localhost commit -m update") },
                 chip("log") { shell("git log --oneline -15") }),
-            label("ফাংশন ও ক্লাস", "#7A88B8"), scroll(outline, true))
+            label("ফাংশন ও ক্লাস", "#BBBBBB"), scroll(outline, true))
 
-        val root = FrameLayout(this).apply { fitsSystemWindows = true; setBackgroundColor(Color.parseColor("#16161E")) }
+        val root = FrameLayout(this).apply { fitsSystemWindows = true; setBackgroundColor(Color.parseColor("#1E1E1E")) }
         root.addView(main)
         scrim = View(this).apply { setBackgroundColor(0x99000000.toInt()); visibility = View.GONE; setOnClickListener { hide() } }
         root.addView(scrim)
 
         val m = resources.displayMetrics
-        val side = minOf(m.widthPixels * 62 / 100, dp(300))
+        val side = minOf(m.widthPixels * 52 / 100, dp(240))
         fun add(k: String, v: View, w: Int, h: Int, g: Int) {
-            v.background = shape("#1F2030", 18)
+            v.background = shape("#252526", 6)
             v.setPadding(dp(8), dp(8), dp(8), dp(8))
             v.elevation = dp(12).toFloat()
             v.isClickable = true
@@ -536,9 +769,9 @@ class MainActivity : Activity() {
 
         for ((k, g) in listOf("left" to Gravity.START, "right" to Gravity.END)) {
             val h = label(if (k == "left") "›" else "‹").apply {
-                textSize = 22f; gravity = Gravity.CENTER; background = shape("#3D59A1"); alpha = 0.85f; elevation = dp(16).toFloat()
+                textSize = 14f; setPadding(0, 0, 0, 0); gravity = Gravity.CENTER; background = shape("#007ACC"); alpha = 0.85f; elevation = dp(16).toFloat()
             }
-            root.addView(h, FrameLayout.LayoutParams(dp(24), dp(96), g or Gravity.CENTER_VERTICAL))
+            root.addView(h, FrameLayout.LayoutParams(dp(14), dp(52), g or Gravity.CENTER_VERTICAL))
             if (Build.VERSION.SDK_INT >= 29) h.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
                 v.systemGestureExclusionRects = listOf(Rect(0, 0, v.width, v.height))
             }
@@ -546,13 +779,15 @@ class MainActivity : Activity() {
             drag(h, k)
         }
         listOf(leftTitle, rightTitle, topGrip, bottomTitle).forEach {
-            it.gravity = Gravity.CENTER; it.background = shape("#2F3B66"); it.setPadding(dp(8), dp(12), dp(8), dp(12))
+            it.gravity = Gravity.CENTER; it.background = shape("#37373D"); it.setPadding(dp(8), dp(12), dp(8), dp(12))
         }
         drag(leftTitle, "left"); drag(rightTitle, "right")
         drag(header, "top"); drag(topGrip, "top")
         drag(bottomGrip, "bottom"); drag(bottomTitle, "bottom")
         setContentView(root)
 
+        intent.getStringExtra("dir")?.let { prefs.edit().putString("workdir", it).apply() }
+        intent.getStringExtra("path")?.let { prefs.edit().putString("last", it).apply() }
         closeFile()
         if (checkSelfPermission(PERM) != PackageManager.PERMISSION_GRANTED) requestPermissions(arrayOf(PERM), 1)
         else prefs.getString("last", null)?.let { openFile(it) }

@@ -8,6 +8,8 @@ import android.view.Gravity
 import android.widget.EditText
 
 class CodeEditor(c: Context) : EditText(c) {
+    var onCursor: (() -> Unit)? = null
+    override fun onSelectionChanged(a: Int, b: Int) { super.onSelectionChanged(a, b); onCursor?.invoke() }
     var ext = "py"
         set(v) { field = v; highlight() }
     private val gutterPaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -22,8 +24,8 @@ class CodeEditor(c: Context) : EditText(c) {
         typeface = Typeface.MONOSPACE
         textSize = 14f
         gravity = Gravity.TOP
-        setTextColor(Color.parseColor("#D6DEEB"))
-        setBackgroundColor(Color.parseColor("#0F111A"))
+        setTextColor(Color.parseColor("#D4D4D4"))
+        setBackgroundColor(Color.parseColor("#1E1E1E"))
         setPadding(gutter + 16, 16, 16, 16)
         setHorizontallyScrolling(true)
         inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
@@ -54,7 +56,7 @@ class CodeEditor(c: Context) : EditText(c) {
         if (s.length > 20000) return
         val comment = when (ext) { "py", "rb", "sh" -> "#.*"; "lua" -> "--.*"; else -> "//.*|/\\*[\\s\\S]*?\\*/" }
         val regex = Regex("($comment)|(\"(?:\\\\.|[^\"\\\\\\n])*\"|'(?:\\\\.|[^'\\\\\\n])*')|\\b(\\d+(?:\\.\\d+)?)\\b|\\b($words)\\b")
-        val colors = listOf("#637777", "#ADDB67", "#F78C6C", "#C792EA")
+        val colors = listOf("#6A9955", "#CE9178", "#B5CEA8", "#569CD6")
         for (m in regex.findAll(s)) {
             val g = (1..4).first { m.groups[it] != null }
             s.setSpan(ForegroundColorSpan(Color.parseColor(colors[g - 1])),
@@ -176,10 +178,10 @@ class CodeEditor(c: Context) : EditText(c) {
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        gutterPaint.color = Color.parseColor("#151824")
+        gutterPaint.color = Color.parseColor("#1E1E1E")
         canvas.drawRect(scrollX.toFloat(), scrollY.toFloat(), (scrollX + gutter).toFloat(),
             (scrollY + height).toFloat(), gutterPaint)
-        gutterPaint.color = Color.parseColor("#5F7E97")
+        gutterPaint.color = Color.parseColor("#858585")
         gutterPaint.textSize = textSize * 0.8f
         gutterPaint.textAlign = Paint.Align.RIGHT
         for (i in 0 until lineCount)
