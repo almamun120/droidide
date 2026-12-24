@@ -26,6 +26,11 @@ class MainActivity : Activity() {
     private val mods = mutableSetOf<String>()
     private val modViews = mutableMapOf<String, TextView>()
     private var overwrite = false
+    private val running = mutableSetOf<String>()
+    private val consoles = linkedMapOf<String, StringBuilder>()
+    private var active = "শেল"
+    private val sessions = mutableMapOf<String, Session>()
+    private lateinit var consoleTabs: LinearLayout
     private var saved = ""
     private var loaded = false
     private var cwd = ""
@@ -186,6 +191,7 @@ class MainActivity : Activity() {
             editor.isEnabled = true
             saved = out; loaded = true
             header.text = path
+            if (scriptKey() in consoles) showConsole(scriptKey())
             if (path !in tabs) tabs.add(path)
             drawTabs()
             prefs.edit().putString("last", path).apply()
@@ -423,16 +429,62 @@ class MainActivity : Activity() {
         val first = !build && param("auto", "yes") == "yes" && b.isNotBlank()
         val cmd = if (build) b else if (first) "$b && $r" else r
         if (cmd.isBlank()) return toast(if (build) "এই ফাইলে বিল্ড কমান্ড নেই" else "রান কমান্ড সেট করুন")
+        val key = scriptKey()
+        if (!terminal && key in running) return toast("এই ফাইলটি এখনো চলছে। আগে ■ চাপুন")
         val text = editor.text.toString()
+        var session: Session? = null
+        if (!terminal) {
+            sessions.remove(key)?.close()
+            session = Session { log(key, it) }
+            sessions[key] = session
+        }
         val script = "printf '%s' \"\$2\" > \"\$1\"; c=\$3; " +
-            if (terminal) "eval \"\$c\"" else "printf '%s' \"\$4\" | timeout \"\$5\" bash -c \"\$c\""
+            if (terminal) "eval \"\$c\"" else "exec 3<>/dev/tcp/127.0.0.1/${session!!.port} || exit 98; " +
+                "echo ${session.token} >&3; export PYTHONUNBUFFERED=1; setsid -w bash -c 'echo \$\$ > \"${pidFile(key)}\"; eval \"\$1\"' run \"\$c\" <&3 >&3 2>&3"
         saved = text
         if (!terminal) {
+            running.add(key)
             open("bottom")
-            output.append("\n${if (build) "🔨 বিল্ড" else "▶ রান"}: $file\n")
+            active = key
+            log(key, "\n${if (build) "🔨 বিল্ড" else "▶ রান"}: $file\n")
         }
-        termux(script, file, text, cmd, stdin.text.toString(), param("time", "60"), terminal = terminal) { out, e, c ->
-            output.append("$out$e\n${if (c == 0) "✔ সফল" else "✖ exit $c"}\n")
+        termux(script, file, text, cmd, terminal = terminal) { out, e, c ->
+            // Give the last piece of live output time to arrive first.
+            editor.postDelayed({
+            running.remove(key)
+            val result = when (c) { 0 -> "✔ সফল"; 130, 137, 143 -> "■ থামানো হয়েছে"; else -> "✖ exit $c" }
+            log(key, "$out$e\n$result\n")
+            }, 300)
+        }
+    }
+
+    private fun scriptKey() = "${workDir()}/$file"
+    private fun pidFile(key: String) = "\$HOME/.droidide-${Integer.toHexString(key.hashCode())}.pid"
+
+    private fun log(key: String, text: String) {
+        val buffer = consoles.getOrPut(key) { StringBuilder() }.append(text)
+        if (buffer.length > 100000) buffer.delete(0, buffer.length - 100000)
+        if (key == active) showConsole(active)
+        (output.parent as ScrollView).let { view -> view.post { view.scrollTo(view.scrollX, output.height) } }
+    }
+
+    private fun showConsole(key: String) {
+        active = key
+        output.text = consoles[key]?.toString() ?: ""
+        consoleTabs.removeAllViews()
+        for (k in consoles.keys) {
+            val mark = if (k in running) "● " else ""
+            consoleTabs.addView(chip(mark + k.substringAfterLast('/'), if (k == active) "#007ACC" else "#333333") { showConsole(k) })
+        }
+    }
+
+    private fun stopRun() {
+        val key = if (isOpen("bottom")) active else scriptKey()
+        if (key !in running) return toast("এই কনসোলে কোনো প্রোগ্রাম চলছে না")
+        termux("p=\$(cat \"${pidFile(key)}\") && kill -TERM -- -\$p && { sleep 1; kill -KILL -- -\$p 2>/dev/null; true; }") { _, e, c ->
+            if (c != 0) toast(e)
+            running.remove(key)
+            showConsole(active)
         }
     }
 
@@ -440,7 +492,7 @@ class MainActivity : Activity() {
         if (!loaded) return toast("আগে একটি ফাইল খুলুন")
         val rows = listOf(
             Triple("build", "বিল্ড কমান্ড", lang()?.build ?: ""), Triple("run", "রান কমান্ড", lang()?.run ?: ""),
-            Triple("args", "প্রোগ্রাম আর্গুমেন্ট", ""), Triple("time", "টাইমআউট (সেকেন্ড)", "60"))
+            Triple("args", "প্রোগ্রাম আর্গুমেন্ট", ""))
         val inputs = rows.map { field(it.second).apply { setText(param(it.first, it.third)) } }
         val auto = CheckBox(this).apply { text = "রানের আগে বিল্ড করুন"; isChecked = param("auto", "yes") == "yes" }
         val box = column(label("{file} = ফাইল, {name} = এক্সটেনশন ছাড়া নাম", "#BBBBBB"))
@@ -645,6 +697,7 @@ class MainActivity : Activity() {
             addView(HorizontalScrollView(context).apply { addView(tabRow) }, LinearLayout.LayoutParams(0, -2, 1f))
             addView(chip("🔨", "#6B5A1E") { runTask(true) })
             addView(chip("▶", "#16825D") { runTask(false) })
+            addView(chip("■", "#A1260D") { stopRun() })
         }
         status = label("", "#FFFFFF").apply {
             textSize = 11f; setSingleLine(); setBackgroundColor(Color.parseColor("#007ACC"))
@@ -718,21 +771,39 @@ class MainActivity : Activity() {
         val top = column(scroll(settings), topGrip)
 
         output = label("", "#B5CEA8").apply { typeface = Typeface.MONOSPACE; textSize = 13f; setTextIsSelectable(true) }
-        stdin = field("প্রোগ্রামের ইনপুট (stdin)")
+        stdin = field("চলমান প্রোগ্রামে ইনপুট")
         val cmd = field("$ কমান্ড")
         fun shell(c: String) {
             open("bottom")
-            output.append("\n$ $c\n")
+            active = "শেল"
+            log("শেল", "\n$ $c\n")
             termux("[ -n \"\$1\" ] && cd \"\$1\"; eval \"\$2\"; echo; echo \"__CWD__\$PWD\"", cwd, c) { out, e, _ ->
                 Regex("__CWD__(.*)").find(out)?.let { cwd = it.groupValues[1] }
-                output.append(out.substringBefore("__CWD__").trimEnd() + "\n" + e)
+                log("শেল", out.substringBefore("__CWD__").trimEnd() + "\n" + e)
             }
         }
         val bottomTitle = label("━━━")
+        consoleTabs = LinearLayout(this)
         val bottom = column(bottomTitle,
+            HorizontalScrollView(this).apply { addView(consoleTabs) },
             row(chip("🔨 বিল্ড", "#6B5A1E") { runTask(true) }, chip("▶ রান", "#16825D") { runTask(false) },
-                chip("⌨ টার্মিনালে রান") { runTask(false, true) }, chip("⚙ প্যারামিটার") { params() }, chip("মুছুন") { output.text = "" }),
-            stdin, scroll(output, true),
+                chip("■ থামান", "#A1260D") { stopRun() },
+                chip("⌨ টার্মিনালে রান") { runTask(false, true) }, chip("⚙ প্যারামিটার") { params() }, chip("মুছুন") { consoles[active]?.setLength(0); if (active !in running) consoles.remove(active); showConsole(active) }),
+            scroll(output, true),
+            LinearLayout(this).apply {
+                addView(stdin, LinearLayout.LayoutParams(0, -2, 1f))
+                addView(chip("পাঠান") {
+                    val live = sessions[active]
+                    if (live == null || active !in running) toast("এই কনসোলে কোনো প্রোগ্রাম চলছে না")
+                    else {
+                        val line = stdin.text.toString()
+                        live.send(line)
+                        log(active, "$line\n")
+                        stdin.setText("")
+                    }
+                })
+                addView(chip("EOF") { sessions[active]?.endInput() })
+            },
             LinearLayout(this).apply {
                 addView(cmd, LinearLayout.LayoutParams(0, -2, 1f))
                 addView(chip("চালান") { val c = cmd.text.toString(); if (c.isNotBlank()) { shell(c); cmd.setText("") } })
@@ -794,5 +865,5 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() { super.onPause(); save() }
-    override fun onDestroy() { unregisterReceiver(receiver); super.onDestroy() }
+    override fun onDestroy() { unregisterReceiver(receiver); sessions.values.forEach { it.close() }; super.onDestroy() }
 }
